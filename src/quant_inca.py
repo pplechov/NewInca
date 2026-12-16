@@ -377,7 +377,8 @@ def _gauss_fraction(centre, sigma, lo, hi):
     return 0.5 * (math.erf(b) - math.erf(a))
 
 
-def _local_background(c, lo, hi, c0, sigma, deg=BG_DEGREE, iters=BG_ITERS):
+def _local_background(c, lo, hi, c0, sigma, deg=BG_DEGREE, iters=BG_ITERS,
+                      diagnostic=None):
     """Polynomial in channel number fitted beside a line and extrapolated under it."""
     n = len(c)
     half = max(c0 - lo, hi - c0)                    # half-width of the peak window
@@ -410,10 +411,13 @@ def _local_background(c, lo, hi, c0, sigma, deg=BG_DEGREE, iters=BG_ITERS):
             break
         use = new
     co = np.polyfit(x[use] - c0, y[use], deg)
+    if diagnostic is not None:
+        diagnostic.update(channels=x.astype(int).tolist(), counts=y.tolist(),
+                          fit_channels=x[use].astype(int).tolist())
     return co
 
 
-def _net_window(c, e_ev, sigma_ev, ev_per_ch, zero_ch):
+def _net_window(c, e_ev, sigma_ev, ev_per_ch, zero_ch, diagnostic=None):
     """(net, err, window) of one peak window, or None when it does not fit.
 
     net is the counts of the window above a local cubic, err their Poisson
@@ -426,7 +430,7 @@ def _net_window(c, e_ev, sigma_ev, ev_per_ch, zero_ch):
     lo_i, hi_i = int(round(c0 - half)), int(round(c0 + half))
     if lo_i < 2 or hi_i > n - 2 or hi_i <= lo_i:
         return None
-    co = _local_background(c, lo_i, hi_i, c0, sigma)
+    co = _local_background(c, lo_i, hi_i, c0, sigma, diagnostic=diagnostic)
     if co is None:
         return None
     x = np.arange(lo_i, hi_i + 1, dtype=float)
@@ -441,10 +445,16 @@ def _net_window(c, e_ev, sigma_ev, ev_per_ch, zero_ch):
         bg = np.maximum(bg, 0.0)
     net = float((c[lo_i:hi_i + 1] - bg).sum())
     gross = float(c[lo_i:hi_i + 1].sum())
+    if diagnostic is not None:
+        continuum = np.polyval(co, np.asarray(diagnostic["channels"]) - c0)
+        if BG_NONNEGATIVE:
+            continuum = np.maximum(continuum, 0.0)
+        diagnostic.update(background=continuum.tolist(),
+                          window=(lo_i - 0.5, hi_i + 0.5), net=net)
     return net, math.sqrt(max(gross, 1.0)), (lo_i - 0.5, hi_i + 0.5)
 
 
-def window_areas(counts, components, ev_per_ch, zero_ch, critical=()):
+def window_areas(counts, components, ev_per_ch, zero_ch, critical=(), diagnostics=None):
     """Net intensities of all components, overlaps separated in one solve.
 
     ``components``: [(sym, series, [Peak, ...])], the main peak first.
@@ -476,7 +486,8 @@ def window_areas(counts, components, ev_per_ch, zero_ch, critical=()):
     obs, errs, wins, rowcomp = [], [], [], []
 
     def add(e_ev, sigma_ev, comp):
-        got = _net_window(c, e_ev, sigma_ev, ev_per_ch, zero_ch)
+        diagnostic = {} if diagnostics is not None else None
+        got = _net_window(c, e_ev, sigma_ev, ev_per_ch, zero_ch, diagnostic)
         if got is None:
             obs.append(0.0)
             errs.append(1e9)
@@ -486,6 +497,10 @@ def window_areas(counts, components, ev_per_ch, zero_ch, critical=()):
             obs.append(net)
             errs.append(err)
             wins.append(win)
+            if diagnostics is not None:
+                sym, series, _ = components[comp]
+                diagnostic.update(symbol=sym, series=series, energy_ev=e_ev)
+                diagnostics.append(diagnostic)
         rowcomp.append(comp)
 
     keys = [(sym, series) for sym, series, _p in components]
@@ -895,7 +910,7 @@ def std_composition(std, sym):
 
 def quantify(counts, std, elements=None, ev_per_ch=None, zero_ch=None,
              e0_kev=20.0, take_off=35.0, absorption=True, shape=None, res=None,
-             deconv_only=DECONV_ONLY, zero_sigma=ZERO_SIGMA):
+             deconv_only=DECONV_ONLY, zero_sigma=ZERO_SIGMA, diagnostics=None):
     """One spectrum -> (comp, details).
 
     ``std``: analysis.load_standards() -> {sym: {z, e, conc, area, label, comp}}.
@@ -952,7 +967,7 @@ def quantify(counts, std, elements=None, ev_per_ch=None, zero_ch=None,
 
     # pass 1: K profiles only -- decides which elements are really there
     areas = window_areas(counts, build_components(elements, merged, shape, ()),
-                         ev_per_ch, zero_ch)
+                         ev_per_ch, zero_ch, diagnostics=diagnostics)
     prelim = {}
     for sym in quant:
         a = areas.get((sym, series[sym]), (0.0, 0.0))[0]
@@ -973,7 +988,9 @@ def quantify(counts, std, elements=None, ev_per_ch=None, zero_ch=None,
     critical = critical_keys(pairs, present)
     if present:
         comps = build_components(elements, merged, shape, present)
-        areas = window_areas(counts, comps, ev_per_ch, zero_ch, critical)
+        if diagnostics is not None:
+            diagnostics.clear()
+        areas = window_areas(counts, comps, ev_per_ch, zero_ch, critical, diagnostics)
         for sym in quant:
             a = areas.get((sym, series[sym]), (0.0, 0.0))[0]
             prelim[sym] = max(a, 0.0) * rows[sym]["conc"] / rows[sym]["area"]

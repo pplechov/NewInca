@@ -8,6 +8,7 @@ if HERE not in sys.path:
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from tkinter import font as tkfont
 
 import inca_ipj as I
 import points as ptmod
@@ -365,19 +366,47 @@ class App(tk.Tk):
 
         rf = ttk.Frame(hp)
         hp.add(rf, weight=1)
-        spectrum_controls = ttk.Frame(rf)
-        spectrum_controls.pack(fill=tk.X)
-        ttk.Label(spectrum_controls, text="Шкала интенсивности").pack(side=tk.LEFT)
+        self.spectrum_controls = ttk.Frame(rf)
+        self.spectrum_controls.pack(fill=tk.X)
+        scale_controls = ttk.Frame(self.spectrum_controls)
+        ttk.Label(scale_controls, text="Шкала интенсивности").pack(side=tk.LEFT)
         self.spectrum_scale = ttk.Combobox(
-            spectrum_controls, values=("Логарифмическая", "Линейная"),
-            state="readonly", width=19)
+            scale_controls, values=("Логарифмическая", "Линейная"),
+            state="readonly")
         # linear first: the peak height is what the eye compares, and the log
         # scale is one click away when the low end needs lifting
         self.spectrum_scale.current(1)
         self.spectrum_scale.pack(side=tk.LEFT, padx=6)
         self.spectrum_scale.bind("<<ComboboxSelected>>", self._on_scale_change)
+        view_controls = ttk.Frame(self.spectrum_controls)
+        ttk.Label(view_controls, text="Спектр").pack(side=tk.LEFT, padx=(8, 0))
+        self.spectrum_view = ttk.Combobox(
+            view_controls, values=("Исходный", "Расчётный фон", "После вычитания фона"),
+            state="readonly")
+        self.spectrum_view.current(0)
+        self.spectrum_view.pack(side=tk.LEFT, padx=6)
+        self.spectrum_view.bind("<<ComboboxSelected>>", self._on_spectrum_view_change)
+        line_controls = ttk.Frame(self.spectrum_controls)
+        ttk.Label(line_controls, text="Линия расчёта").pack(side=tk.LEFT)
+        self.background_line = ttk.Combobox(line_controls, state="disabled")
+        self.background_line.pack(side=tk.LEFT, padx=6)
+        self.background_line.bind("<<ComboboxSelected>>", self._on_background_line_change)
+        self._spectrum_control_groups = (scale_controls, view_controls, line_controls)
+        for box in (self.spectrum_scale, self.spectrum_view, self.background_line):
+            self._size_spectrum_list(box)
+        self.spectrum_controls.bind("<Configure>", self._layout_spectrum_controls)
+        self.after_idle(self._layout_spectrum_controls)
+        self.background_status = tk.StringVar(value="")
+        background_label = ttk.Label(rf, textvariable=self.background_status, wraplength=600)
         peak_controls = ttk.Frame(rf)
         peak_controls.pack(fill=tk.X)
+        def update_background_status(*_args):
+            if self.background_status.get():
+                background_label.pack(fill=tk.X, before=peak_controls)
+            else:
+                background_label.pack_forget()
+        self.background_status.trace_add("write", update_background_status)
+        rf.bind("<Configure>", lambda e: background_label.configure(wraplength=max(100, e.width)))
         ttk.Label(peak_controls, text="Порог подписей").pack(side=tk.LEFT)
         self.peak_threshold = tk.DoubleVar(value=6)
         self.peak_threshold_text = tk.StringVar(value="6 %")
@@ -386,9 +415,11 @@ class App(tk.Tk):
                       side=tk.LEFT, fill=tk.X, expand=True, padx=6)
         ttk.Label(peak_controls, textvariable=self.peak_threshold_text,
                   width=6).pack(side=tk.LEFT)
-        self.spec_canvas = tk.Canvas(rf, background=SPEC_BG, highlightthickness=0,
+        self.spectrum_details = ttk.PanedWindow(rf, orient=tk.VERTICAL)
+        self.spectrum_details.pack(fill=tk.BOTH, expand=True)
+        self.spec_canvas = tk.Canvas(self.spectrum_details, background=SPEC_BG, highlightthickness=0,
                                      height=230, takefocus=True)
-        self.spec_canvas.pack(fill=tk.BOTH, expand=True)
+        self.spectrum_details.add(self.spec_canvas, weight=1)
         self.spec_canvas.bind("<Configure>", lambda e: self._redraw_spectrum())
         # zoom / pan: keys +-, arrows, mouse wheel (Ctrl -- the other axis)
         # and dragging, which pans both axes at once
@@ -419,9 +450,14 @@ class App(tk.Tk):
         for seq, frac in (("<Up>", 0.12), ("<Down>", -0.12)):
             self.spec_canvas.bind(seq, lambda e, f=frac: self._y_pan(f))
         self.spec_canvas.bind("<Home>", lambda e: self._spec_reset())
-        self.info = tk.Text(rf, height=7, wrap="word", font=("Consolas", 9),
+        info_frame = ttk.Frame(self.spectrum_details)
+        self.spectrum_details.add(info_frame, weight=0)
+        self.info = tk.Text(info_frame, height=4, width=1, wrap="word", font=("Consolas", 9),
                             background="#f7f7f7")
-        self.info.pack(fill=tk.X, pady=(3, 0))
+        info_scroll = ttk.Scrollbar(info_frame, orient=tk.VERTICAL, command=self.info.yview)
+        info_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.info.configure(yscrollcommand=info_scroll.set)
+        self.info.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.info.configure(state=tk.DISABLED)
 
         self.status = tk.StringVar(value="")
@@ -1183,11 +1219,100 @@ class App(tk.Tk):
         self.peak_threshold_text.set("%d %%" % round(self.peak_threshold.get()))
         self._redraw_spectrum()
 
+    def _size_spectrum_list(self, box):
+        font = tkfont.Font(self, font=box.cget("font"))
+        values = box.cget("values") or ("Zn K · 20.0000 кэВ",)
+        pixels = max(font.measure(value) for value in values)
+        box.configure(width=math.ceil(pixels / max(1, font.measure("0"))))
+
+    def _layout_spectrum_controls(self, _event=None):
+        available = self.spectrum_controls.winfo_width()
+        x, y, row_height = 0, 0, 0
+        for group in self._spectrum_control_groups:
+            width, height = group.winfo_reqwidth(), group.winfo_reqheight()
+            if x and x + width > available:
+                x, y, row_height = 0, y + row_height + 2, 0
+            group.place(x=x, y=y, width=width, height=height)
+            x += width + 8
+            row_height = max(row_height, height)
+        self.spectrum_controls.configure(height=y + row_height)
+
     def _draw_spectrum(self, sp):
         self._spec = (sp.counts(), [l for l in sp.labels() if 0 < l[2] < 21000])
+        self._diagnostic_spectrum = sp
+        self._background_windows = None
+        self.background_line.configure(values=(), state="disabled")
+        self.background_line.set("")
         self._spec_axis = sp.calibration()
         self._view = None                 # a new spectrum starts at full range
         self._yview = None
+        if self.spectrum_view.current():
+            self._prepare_background()
+        else:
+            self.background_status.set("")
+        self._on_background_line_change()
+
+    def _spectrum_counts(self):
+        data = getattr(self, "_spec", None)
+        if not data:
+            return []
+        trace = self._background_trace()
+        if trace is None:
+            return data[0]
+        if self.spectrum_view.current() == 2:
+            return [value - bg for value, bg in zip(trace["counts"], trace["background"])]
+        return trace["counts"] + trace["background"]
+
+    def _background_trace(self):
+        windows = getattr(self, "_background_windows", None)
+        index = self.background_line.current()
+        if self.spectrum_view.current() and windows and 0 <= index < len(windows):
+            return windows[index]
+        return None
+
+    def _prepare_background(self):
+        self.background_status.set("")
+        if not getattr(self, "_spec", None):
+            return
+        if self._background_windows is None:
+            windows = []
+            try:
+                analysis.quantify_spectrum(self._diagnostic_spectrum, self._standards(),
+                                            diagnostics=windows)
+            except Exception as exc:
+                self.background_status.set("Не удалось получить расчётный фон: %s" % exc)
+                return
+            self._background_windows = windows
+        windows = self._background_windows
+        selected = self.background_line.current()
+        self.background_line.configure(
+            values=["%s %s · %.4f кэВ" % (t["symbol"], t["series"], t["energy_ev"] / 1000)
+                    for t in windows], state="readonly" if windows else "disabled")
+        self._size_spectrum_list(self.background_line)
+        self.after_idle(self._layout_spectrum_controls)
+        if windows:
+            self.background_line.current(selected if 0 <= selected < len(windows) else 0)
+        else:
+            self.background_status.set("У этого спектра нет доступных расчётных окон.")
+
+    def _on_spectrum_view_change(self, _event=None):
+        if self.spectrum_view.current():
+            self._prepare_background()
+        else:
+            self.background_line.configure(state="disabled")
+            self.background_status.set("")
+        self._on_background_line_change()
+
+    def _on_background_line_change(self, _event=None):
+        self._view = None
+        self._yview = None
+        trace = self._background_trace()
+        if trace:
+            lo, hi = (self._spec_kev(ch) for ch in trace["window"])
+            method = "как INCA" if Q.algorithm() == "inca" else "прежний"
+            self.background_status.set(
+                "%s · окно %.4f–%.4f кэВ · площадь над фоном %.2f имп. "
+                "(до разделения наложений)" % (method, lo, hi, trace["net"]))
         self._redraw_spectrum()
 
     # ---- spectrum view: horizontal zoom and pan ----------------------------
@@ -1205,6 +1330,9 @@ class App(tk.Tk):
         data = getattr(self, "_spec", None)
         if not data or len(data[0]) < 2:
             return None
+        trace = self._background_trace()
+        if trace:
+            return self._spec_kev(trace["channels"][0]), self._spec_kev(trace["channels"][-1])
         return self._spec_kev(0), self._spec_kev(len(data[0]) - 1)
 
     def _current_view(self):
@@ -1239,14 +1367,17 @@ class App(tk.Tk):
 
     def _to_disp(self, counts):
         """counts -> position on the intensity axis of the chosen scale"""
-        return math.log10(counts + 1.0) if self._log_scale() else float(counts)
+        if self._log_scale():
+            return math.copysign(math.log10(abs(counts) + 1.0), counts)
+        return float(counts)
 
     def _y_limits(self):
         """the whole intensity axis as (lo, hi) in display units"""
         data = getattr(self, "_spec", None)
         if not data or len(data[0]) < 2:
             return None
-        return 0.0, self._to_disp(max(max(data[0]), 1))
+        counts = self._spectrum_counts()
+        return self._to_disp(min(0, min(counts))), self._to_disp(max(max(counts), 1))
 
     def _current_y_view(self):
         limits = self._y_limits()
@@ -1287,6 +1418,10 @@ class App(tk.Tk):
                 ticks.append(value)
                 value += step
             return ticks
+        if lo < 0:
+            negative = [-v for v in self._y_ticks(max(0.0, -hi), -lo, True)]
+            positive = self._y_ticks(0.0, hi, True) if hi > 0 else []
+            return sorted(set(negative + positive + ([0.0] if hi >= 0 else [])))
         # logarithmic: a grid line per decade while at least two are visible,
         # then 1, 2, 3, 5, 7 in the decades the window covers, then anything
         first = max(0, int(math.floor(lo)) - 1)
@@ -1413,6 +1548,77 @@ class App(tk.Tk):
     def _spec_release(self, _event=None):
         self._drag = None
 
+    def _redraw_background(self, trace, width, height):
+        c = self.spec_canvas
+        e_lo, e_hi = self._current_view()
+        y_lo, y_hi = self._current_y_view()
+        ticks = self._y_ticks(y_lo, y_hi, self._log_scale())
+        left, right, top, bottom = self._axis_margin(ticks), width - 14, 24, height - 30
+        self._spec_left = left
+        if right - left < 40 or bottom - top < 30:
+            return
+
+        def X(channel):
+            return left + (self._spec_kev(channel) - e_lo) / (e_hi - e_lo) * (right - left)
+
+        def Y(value):
+            return bottom - (self._to_disp(value) - y_lo) / (y_hi - y_lo) * (bottom - top)
+
+        win_lo, win_hi = trace["window"]
+        win_left, win_right = max(left, X(win_lo)), min(right, X(win_hi))
+        if win_right > win_left:
+            c.create_rectangle(win_left, top, win_right, bottom, fill="#293526",
+                               outline="", tags=("integration_window",))
+        for tick in ticks:
+            y = Y(tick)
+            c.create_line(left, y, right, y, fill="#243040")
+            c.create_text(left - 6, y, text=_fmt_counts(tick), anchor="e",
+                          fill=AXIS, font=(UI_FONT, 8))
+        for i in range(6):
+            e = e_lo + (e_hi - e_lo) * i / 5
+            x = left + (right - left) * i / 5
+            c.create_text(x, bottom + 12, text="%.3f" % e,
+                          fill=AXIS, font=(UI_FONT, 8))
+        c.create_text(right, bottom + 23, text="кэВ", anchor="e", fill=AXIS)
+        if y_lo <= 0 <= y_hi:
+            c.create_line(left, Y(0), right, Y(0), fill=AXIS, dash=(3, 3),
+                          tags=("spectrum_zero",))
+        for channel in (win_lo, win_hi):
+            x = X(channel)
+            if left <= x <= right:
+                c.create_line(x, top, x, bottom, fill="#9fc689", dash=(4, 3))
+
+        def curve(values, colour, tag):
+            points = []
+            for channel, value in zip(trace["channels"], values):
+                if e_lo <= self._spec_kev(channel) <= e_hi:
+                    points.extend((X(channel), Y(value)))
+            for run in _runs_inside(points, top, bottom):
+                c.create_line(*run, fill=colour, width=1.5, tags=(tag,))
+
+        if self.spectrum_view.current() == 1:
+            curve(trace["counts"], "#7fd4ff", "spectrum_curve")
+            curve(trace["background"], "#ffb65c", "calculation_background")
+            used = set(trace["fit_channels"])
+            for channel, value in zip(trace["channels"], trace["counts"]):
+                if channel in used and e_lo <= self._spec_kev(channel) <= e_hi:
+                    x, y = X(channel), Y(value)
+                    if top <= y <= bottom:
+                        c.create_oval(x - 1.5, y - 1.5, x + 1.5, y + 1.5,
+                                      fill="#a6e088", outline="", tags=("background_fit",))
+            legend = (("Спектр", "#7fd4ff"), ("Фон", "#ffb65c"),
+                      ("Точки подгонки", "#a6e088"))
+        else:
+            curve([value - bg for value, bg in zip(trace["counts"], trace["background"])],
+                  "#7fd4ff", "spectrum_curve")
+            legend = (("Спектр − фон", "#7fd4ff"),)
+        legend_x = left
+        for text, colour in (*legend, ("Окно", "#9fc689")):
+            label = c.create_text(legend_x, 8, text=text, anchor="w", fill=colour,
+                                  font=(UI_FONT, 8))
+            legend_x = c.bbox(label)[2] + 14
+        c.create_rectangle(left, top, right, bottom, outline="#3a4a5e")
+
     def _redraw_spectrum(self):
         c = self.spec_canvas
         c.delete("all")
@@ -1420,10 +1626,20 @@ class App(tk.Tk):
         w = max(c.winfo_width(), 200)
         h = max(c.winfo_height(), 120)
         if not data:
+            self.background_status.set("")
             c.create_text(10, 10, anchor="nw", fill="#778899",
                           text="выберите анализ в списке слева")
             return
-        counts, labels = data
+        if self.spectrum_view.current():
+            trace = self._background_trace()
+            if trace:
+                self._redraw_background(trace, w, h)
+            else:
+                c.create_text(10, 10, anchor="nw", fill=AXIS,
+                              text="Расчётный фон недоступен для этого спектра")
+            return
+        counts = self._spectrum_counts()
+        labels = data[1]
         n = len(counts)
         if n < 2:
             return

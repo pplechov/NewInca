@@ -489,7 +489,8 @@ def _absorb(comp_unk, std, e_keV, e0=20.0, take_off=40.0):
 
 
 def quantify(counts, std, fwhm=120.0, allowed=None, elements=None, e0=20.0,
-             take_off=40.0, absorption=None, ev_per_ch=None, zero_ch=None):
+             take_off=40.0, absorption=None, ev_per_ch=None, zero_ch=None,
+             diagnostics=None):
     """Integrate the lines of ``std`` and turn them into weight fractions.
 
     ``elements``: the symbols to quantify, in the order they should be reported.
@@ -519,7 +520,7 @@ def quantify(counts, std, fwhm=120.0, allowed=None, elements=None, e0=20.0,
     measured = Q.measure_lines(counts, components,
                                I.EV_PER_CH if ev_per_ch is None else ev_per_ch,
                                I.ZERO_CH if zero_ch is None else zero_ch,
-                               fwhm_ev=fwhm)
+                               fwhm_ev=fwhm, diagnostics=diagnostics)
     areas = {s: measured.get(s, 0.0) for s in syms}
     raw = {sym: a * std[sym]["conc"] / std[sym]["area"]
            for sym, a in areas.items() if a > 0 and std[sym]["area"] > 0}
@@ -562,7 +563,7 @@ ALGORITHMS = {
 
 
 def quantify_spectrum(sp, std, fwhm=120.0, absorption=None, algorithm=None,
-                      cal_dir=None):
+                      cal_dir=None, diagnostics=None):
     """One spectrum -> (comp, oxides, details) with a consistent element list.
 
     ``algorithm``: "inca" (quant_inca: XPP, per-line widths taken from INCA's
@@ -581,7 +582,7 @@ def quantify_spectrum(sp, std, fwhm=120.0, absorption=None, algorithm=None,
     """
     algo = algorithm or Q.algorithm()
     if algo == "inca":
-        return _quantify_inca_spectrum(sp, std, absorption, cal_dir)
+        return _quantify_inca_spectrum(sp, std, absorption, cal_dir, diagnostics)
     counts = sp.counts()
     labels = labelled_elements(sp)
     searched = sp.element_set()
@@ -600,7 +601,8 @@ def quantify_spectrum(sp, std, fwhm=120.0, absorption=None, algorithm=None,
     ev_per_ch, zero_ch = sp.calibration()
     comp, areas = quantify(counts, std, fwhm=fwhm, elements=quantified,
                            absorption=absorption,
-                           ev_per_ch=ev_per_ch, zero_ch=zero_ch)
+                           ev_per_ch=ev_per_ch, zero_ch=zero_ch,
+                           diagnostics=diagnostics)
     ox = to_oxides(comp)
     # every element of the spectrum is accounted for: it either has an oxide in
     # the result or is listed as an element (C, O, F, Cl)
@@ -636,7 +638,7 @@ def inca_elements(sp, std):
     return syms
 
 
-def _quantify_inca_spectrum(sp, std, absorption=None, cal_dir=None):
+def _quantify_inca_spectrum(sp, std, absorption=None, cal_dir=None, diagnostics=None):
     """The INCA-compatible algorithm (quant_inca) dressed as the old interface."""
     import inca_ipj as I
     import quant_inca as NI
@@ -657,7 +659,7 @@ def _quantify_inca_spectrum(sp, std, absorption=None, cal_dir=None):
                             ev_per_ch=ev_per_ch,
                             zero_ch=zero_ch, e0_kev=e0,
                             take_off=take_off, shape=shape,
-                            res=None, absorption=absorption)
+                            res=None, absorption=absorption, diagnostics=diagnostics)
     if not comp:
         # nothing of the analysis list could be quantified: say which of the
         # labelled elements the calibration has no standard for, instead of a

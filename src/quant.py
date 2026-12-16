@@ -676,7 +676,7 @@ def peak_area(counts, e_keV, ev_per_ch, zero_ch, fwhm_ev=120.0,
 
 
 def fit_peak(counts, e_keV, ev_per_ch, zero_ch, fwhm_ev=120.0,
-             int_f=0.55, excl_f=1.15, span_f=4.5, deg=2, iters=8):
+             int_f=0.55, excl_f=1.15, span_f=4.5, deg=2, iters=8, diagnostic=None):
     """peak_area, but also returning the window: (net, err, centre, lo, hi)."""
     import numpy as np
     c = np.asarray(counts, dtype=float)
@@ -717,6 +717,11 @@ def fit_peak(counts, e_keV, ev_per_ch, zero_ch, fwhm_ev=120.0,
     for i in range(plo, phi + 1):
         net += c[i] - np.polyval(co, i - c0)
         gross += c[i]
+    if diagnostic is not None:
+        diagnostic.update(channels=x.astype(int).tolist(), counts=y.tolist(),
+                          fit_channels=x[use].astype(int).tolist(),
+                          background=np.polyval(co, x - c0).tolist(),
+                          window=(plo - 0.5, phi + 0.5), net=float(net))
     return net, math.sqrt(max(gross, 1.0)), c0, plo, phi
 
 
@@ -730,7 +735,8 @@ def _gauss_fraction(centre, sigma, lo, hi):
 
 
 def measure_lines(counts, components, ev_per_ch, zero_ch, fwhm_ev=120.0,
-                  int_f=0.55, excl_f=1.15, span_f=4.5, deg=2, iters=8):
+                  int_f=0.55, excl_f=1.15, span_f=4.5, deg=2, iters=8,
+                  diagnostics=None):
     """Several overlapping K lines at once: {key: net counts in its own window}.
 
     ``components``: [(key, ka_keV, kb_keV or None, kb_over_ka), ...]
@@ -748,9 +754,10 @@ def measure_lines(counts, components, ev_per_ch, zero_ch, fwhm_ev=120.0,
     observations, centres, keys = [], [], []
     sigma = fwhm_ev / 2.3548 / ev_per_ch
     for key, ka, kb, _ratio in components:
+        diagnostic = {} if diagnostics is not None else None
         got = fit_peak(counts, ka, ev_per_ch, zero_ch, fwhm_ev=fwhm_ev,
                        int_f=int_f, excl_f=excl_f, span_f=span_f, deg=deg,
-                       iters=iters)
+                       iters=iters, diagnostic=diagnostic)
         keys.append(key)
         if got is None:
             observations.append(0.0)
@@ -758,6 +765,9 @@ def measure_lines(counts, components, ev_per_ch, zero_ch, fwhm_ev=120.0,
             continue
         observations.append(max(got[0], 0.0))
         centres.append((got[2], got[3], got[4]))
+        if diagnostics is not None:
+            diagnostic.update(symbol=key, series="K", energy_ev=ka * 1000)
+            diagnostics.append(diagnostic)
     unknown = [k for k, c in zip(keys, centres) if c is not None]
     if not unknown:
         return {k: 0.0 for k in keys}
